@@ -2,8 +2,9 @@
 pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
 
-contract AgriEscrow is ReentrancyGuard {
+contract AgriEscrow is ReentrancyGuard, Ownable {
     address public arbitrator;
     uint256 public listingCount;
     uint256 public escrowCount;
@@ -14,11 +15,13 @@ contract AgriEscrow is ReentrancyGuard {
         _;
     }
 
-    constructor() {
+    constructor() Ownable(msg.sender) {
         arbitrator = msg.sender;
     }
 
-    function setArbitrator(address _newArbitrator) external {
+    function setArbitrator(address _newArbitrator) external onlyOwner {
+        require(_newArbitrator != address(0), "Zero arbitrator");
+        emit ArbitratorChanged(arbitrator, _newArbitrator);
         arbitrator = _newArbitrator;
     }
 
@@ -83,11 +86,15 @@ contract AgriEscrow is ReentrancyGuard {
     mapping(uint256 => Offer[]) public offers;
     mapping(uint256 => Escrow) public escrows;
     mapping(uint256 => uint256) public listingToEscrow;
+    mapping(uint256 => uint256) public depositDeadline;
+    mapping(uint256 => bool) public cancelled;
 
     // ============================================
     // EVENTS
     // ============================================
 
+    event ArbitratorChanged(address indexed previous, address indexed current);
+    event EscrowCancelled(uint256 indexed escrowId);
     event ListingCreated(uint256 indexed id, address indexed farmer, string crop);
     event OfferMade(uint256 indexed listingId, address indexed buyer, uint256 quantity, uint256 price);
     event OfferAccepted(uint256 indexed listingId, uint256 indexed offerId, uint256 escrowId);
@@ -115,6 +122,9 @@ contract AgriEscrow is ReentrancyGuard {
         uint256 _harvestDate,
         uint256 _minOrderQty
     ) external {
+        require(_quantity > 0 && _pricePerKg > 0, "Positive quantity and price required");
+        require(_minOrderQty <= _quantity, "Minimum exceeds stock");
+        require(bytes(_crop).length > 0, "Crop required");
         listingCount++;
         listings[listingCount] = Listing(
             msg.sender,
@@ -138,6 +148,9 @@ contract AgriEscrow is ReentrancyGuard {
 
     function makeOffer(uint256 _listingId, uint256 _quantity, uint256 _price) external {
         require(listings[_listingId].active, "Listing not active");
+        require(_quantity > 0 && _price > 0, "Positive quantity and price required");
+        require(_quantity >= listings[_listingId].minOrderQty, "Below minimum order");
+        require(msg.sender != listings[_listingId].farmer, "Cannot bid on own listing");
         require(listings[_listingId].quantity >= _quantity, "Not enough stock");
         offers[_listingId].push(Offer(msg.sender, _price, _quantity, false));
         emit OfferMade(_listingId, msg.sender, _quantity, _price);
@@ -188,6 +201,7 @@ contract AgriEscrow is ReentrancyGuard {
         });
 
         listingToEscrow[_listingId] = escrowCount;
+        depositDeadline[escrowCount] = block.timestamp + 1 days;
 
         emit OfferAccepted(_listingId, _offerId, escrowCount);
     }
@@ -199,11 +213,27 @@ contract AgriEscrow is ReentrancyGuard {
     function depositFunds(uint256 _escrowId) external payable {
         Escrow storage e = escrows[_escrowId];
         require(msg.sender == e.details.buyer, "Only buyer");
+        require(!cancelled[_escrowId], "Escrow cancelled");
+        require(block.timestamp < depositDeadline[_escrowId], "Deposit deadline passed");
         require(!e.details.deposited, "Already deposited");
         require(msg.value == e.details.amount, "Incorrect ETH amount");
 
         e.details.deposited = true;
         emit FundsDeposited(_escrowId, msg.sender, msg.value);
+    }
+
+    // Restore reserved inventory when an accepted offer was never funded.
+    function cancelUnfundedEscrow(uint256 _escrowId) external {
+        Escrow storage e = escrows[_escrowId];
+        require(msg.sender == e.details.buyer || msg.sender == e.details.farmer, "Only trade party");
+        require(!e.details.deposited, "Already deposited");
+        require(!cancelled[_escrowId], "Escrow cancelled");
+        require(block.timestamp >= depositDeadline[_escrowId], "Deposit window open");
+        cancelled[_escrowId] = true;
+        Listing storage listing = listings[e.details.listingId];
+        listing.quantity += offers[e.details.listingId][e.details.offerId].quantity;
+        listing.active = true;
+        emit EscrowCancelled(_escrowId);
     }
 
     function uploadDeliveryProof(uint256 _escrowId, string memory _ipfsHash) external {
@@ -213,6 +243,7 @@ contract AgriEscrow is ReentrancyGuard {
         require(e.state.proofUploadedAt == 0, "Proof already uploaded");
         require(!e.state.released, "Already released");
 
+        require(bytes(_ipfsHash).length > 0, "Proof required");
         e.details.ipfsProof = _ipfsHash;
         e.state.proofUploadedAt = block.timestamp;
 
@@ -221,6 +252,7 @@ contract AgriEscrow is ReentrancyGuard {
 
     function confirmDelivery(uint256 _escrowId) external {
         Escrow storage e = escrows[_escrowId];
+        require(!e.state.released && !e.state.disputed, "Trade not confirmable");
         require(msg.sender == e.details.buyer, "Only buyer");
         require(e.state.proofUploadedAt > 0, "No proof uploaded");
         require(e.state.deliveryConfirmedAt == 0, "Already confirmed");
@@ -239,6 +271,8 @@ contract AgriEscrow is ReentrancyGuard {
 
     function disputeDelivery(uint256 _escrowId, string memory _reason, string memory _buyerProof) external {
         Escrow storage e = escrows[_escrowId];
+        require(!e.state.released && !e.state.resolved, "Already released");
+        require(bytes(_reason).length > 0, "Reason required");
         require(msg.sender == e.details.buyer, "Only buyer");
         require(e.state.proofUploadedAt > 0, "No proof");
         require(block.timestamp < e.state.proofUploadedAt + PROOF_TIMEOUT_HOURS * 3600, "Dispute window closed");
@@ -281,6 +315,7 @@ contract AgriEscrow is ReentrancyGuard {
 
     function releasePayment(uint256 _escrowId) external nonReentrant {
         Escrow storage e = escrows[_escrowId];
+        require(!e.state.disputed, "Disputed - contact support");
         require(!e.state.released, "Already released");
         require(e.state.deliveryConfirmedAt > 0, "Delivery not confirmed");
         require(e.details.deposited, "No funds");
@@ -336,6 +371,8 @@ contract AgriEscrow is ReentrancyGuard {
     ) {
         Escrow storage e = escrows[_escrowId];
 
+        if (cancelled[_escrowId]) return ("CANCELLED", 0, false, false, false, "", "", false);
+        if (e.state.disputed && !e.state.resolved) return ("DISPUTED", 0, false, e.state.proofViewedByBuyer, true, e.state.disputeReason, e.state.buyerDisputeProof, false);
         if (e.state.resolved) return ("RESOLVED", 0, false, true, true, e.state.disputeReason, e.state.buyerDisputeProof, true);
         if (e.state.released) return ("PAID", 0, false, false, false, "", "", false);
         if (e.state.deliveryConfirmedAt > 0) return ("CONFIRMED", 0, false, true, false, "", "", false);

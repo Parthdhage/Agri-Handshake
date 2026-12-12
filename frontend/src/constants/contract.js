@@ -20,6 +20,9 @@ export const CONTRACT_ABI = [
 
   // === Escrow Functions ===
   "function escrowCount() view returns (uint256)",
+  "function depositDeadline(uint256) view returns (uint256)",
+  "function cancelled(uint256) view returns (bool)",
+  "function cancelUnfundedEscrow(uint256)",
   "function getEscrow(uint256) view returns (tuple(tuple(uint256 id, uint256 listingId, uint256 offerId, address buyer, address farmer, uint256 amount, bool deposited, string ipfsProof) details, tuple(uint256 proofUploadedAt, uint256 deliveryConfirmedAt, bool released, uint256 autoReleaseTime, bool proofViewedByBuyer, bool disputed, string disputeReason, string buyerDisputeProof, bool resolved) state))",
   "function depositFunds(uint256) payable",
   "function uploadDeliveryProof(uint256,string)",

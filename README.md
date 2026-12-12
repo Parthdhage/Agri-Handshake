@@ -1,208 +1,56 @@
-# 🌾 AgriHandshake — Blockchain-Powered Crop Trading Platform
+# Agri-Handshake
 
-> A decentralized platform connecting **farmers** directly with **buyers**, eliminating middlemen through smart contract escrow, transparent pricing, and blockchain-verified delivery.
+A team-built crop-trading **local prototype** using React, Express, SQLite and Solidity. Farmers create listings, buyers offer a price/quantity, and a local contract holds test ETH until delivery confirmation or dispute resolution. This is a learning demo, not a public marketplace or audited financial system. No real money or private contact details are needed.
 
-![Solidity](https://img.shields.io/badge/Solidity-0.8.28-blue)
-![React](https://img.shields.io/badge/React-18-61DAFB)
-![Hardhat](https://img.shields.io/badge/Hardhat-Local-yellow)
-![License](https://img.shields.io/badge/License-MIT-green)
+## Run locally
 
----
+Use Node.js 22 and MetaMask. Install each part with `npm ci` in the root, backend and frontend directories. Then use four terminals:
 
-## 📋 Features
-
-- **Role-Based Access** — Farmer and Buyer roles with separate dashboards
-- **Crop Listings** — Farmers list crops with photos, pricing, harvest dates
-- **Offer System** — Buyers bid in INR (auto-converted to ETH via CoinGecko)
-- **Smart Contract Escrow** — Funds locked until delivery is confirmed
-- **Delivery Proof** — IPFS-based proof upload for transparency
-- **Agricultural Transport Tracking** — Realistic Indian transport methods (tractor, truck, tempo, buyer pickup)
-- **Dispute Resolution** — Arbitrator-mediated dispute system with 50/50 split option
-- **Auto-Release** — If buyer doesn't respond in 24hrs, farmer can force-release funds
-
----
-
-## 🏗️ Architecture
-
-```
-agrihandshake/
-├── contracts/           # Solidity smart contracts
-│   └── AgriEscrow.sol   # Main escrow + marketplace contract
-├── scripts/
-│   └── deploy.js        # Auto-deploy + update frontend/backend config
-├── backend/
-│   ├── server.js        # Express API (SQLite)
-│   └── models/          # Sequelize models
-├── frontend/
-│   ├── src/
-│   │   ├── pages/       # React pages (Landing, Listings, CreateListing, History)
-│   │   ├── components/  # Navbar, Footer, ProtectedRoute
-│   │   ├── context/     # WalletContext (MetaMask integration)
-│   │   └── constants/   # Contract ABI + address (auto-updated by deploy)
-│   └── public/
-├── hardhat.config.js
-└── setup.bat            # One-click dependency installer (Windows)
-```
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-- [Node.js](https://nodejs.org/) v18+
-- [MetaMask](https://metamask.io/) browser extension
-- Git
-
-### 1. Clone & Install
-
-```bash
-git clone https://github.com/YOUR_USERNAME/agrihandshake.git
-cd agrihandshake
-
-# Install all dependencies (root + backend + frontend)
-npm install
-cd backend && npm install && cd ..
-cd frontend && npm install && cd ..
-```
-
-> **Windows users:** You can also run `setup.bat` to install everything in one click.
-
-### 2. Start Hardhat Node (Terminal 1)
-
-```bash
-npx hardhat node
-```
-
-This starts a local blockchain at `http://127.0.0.1:8545` with 20 test accounts (10,000 ETH each).
-
-### 3. Deploy Contract (Terminal 2)
-
-```bash
-npx hardhat run scripts/deploy.js --network localhost
-```
-
-This will:
-- Deploy the `AgriEscrow` smart contract
-- **Auto-update** `frontend/src/constants/contract.js` with the new contract address
-- **Auto-create** `backend/.env` with the contract address
-
-### 4. Start Backend (Terminal 3)
-
-```bash
+```sh
+# 1: root
+npm run node
+# 2: root, while that node stays running
+npm run deploy:local
+# 3
 cd backend
-node server.js
-```
-
-Backend runs on `http://localhost:5000`
-
-### 5. Start Frontend (Terminal 4)
-
-```bash
+npm start
+# 4
 cd frontend
 npm start
 ```
 
-Frontend runs on `http://localhost:3000`
+MetaMask must use RPC http://127.0.0.1:8545, chain ID 31337. Import disposable Hardhat accounts printed by the local node. Those public test keys must never hold real funds. The deployer starts as owner/arbitrator. Use a different local account as farmer and another as buyer. The deploy script writes the contract address and backend/.env; the API uses the compiled artifact's ABI. Do not bypass a wallet safety warning—verify the local network and transaction instead.
 
----
+Open http://localhost:3000. API requests stay on this computer at port 5000. The first database request asks for a wallet message signature; that creates a short-lived in-memory API session. It is separate from a payment transaction. The backend starts only after SQLite and the local chain are reachable.
 
-## 🦊 MetaMask Setup
+## Implemented flow
 
-1. Open MetaMask → **Add Network**
-2. Fill in:
-   - **Network Name:** Hardhat Local
-   - **RPC URL:** `http://127.0.0.1:8545`
-   - **Chain ID:** `31337`
-   - **Currency:** ETH
-3. **Import test accounts** using private keys from the Hardhat node output
-   - Account #0 (Farmer): `0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`
-   - Account #1 (Buyer): `0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d`
+1. Farmer lists a crop; a buyer offers a positive price/quantity respecting the minimum order.
+2. Farmer accepts; the buyer has 24 hours to deposit the exact test ETH amount. After an unpaid deadline, either party can cancel and restore reserved stock.
+3. Farmer supplies a proof reference; buyer may confirm or dispute within the prototype's 24-hour proof window.
+4. Normal release is blocked while a dispute is unresolved. Only the arbitrator may resolve it. Arbitrator changes require the owner.
+5. Database status is refreshed from the contract. Transport details are farmer-edited notes, not independently verified delivery information.
 
-> ⚠️ These are **test accounts** — never use them on mainnet!
+## Checks
 
-### Clearing Nonce Errors
-
-If you see "nonce mismatch" errors after restarting Hardhat:
-1. MetaMask → **Settings → Advanced → Clear Activity Tab Data**
-2. Hard refresh the browser (`Ctrl + Shift + R`)
-
----
-
-## 🔄 Trade Flow
-
-```
-Farmer lists crop → Buyer places bid (₹/KG → ETH)
-        → Farmer accepts offer → Escrow created
-        → Buyer deposits ETH → Funds locked
-        → Farmer uploads delivery proof (IPFS)
-        → Farmer adds transport details (tractor/truck/etc.)
-        → Buyer confirms delivery
-        → Buyer transfers payment to farmer
-        → Transaction complete! 🎉
-
-If buyer doesn't respond in 24hrs → Farmer can auto-release funds ⚡
-If buyer disputes → Arbitrator resolves (100% farmer / 100% buyer / 50-50 split)
+```sh
+# root: real escrow tests, not a starter Lock contract
+npm test
+# backend: signed-session and API checks
+npm test
+# frontend
+npm test -- --watchAll=false --runInBand
+npm run build
 ```
 
----
+The database viewer shows the connected wallet's cached records; the on-chain arbitrator may inspect cached disputes. There is no hardcoded admin password. LocalStorage farmer/buyer selection controls the UI only; server-side wallet checks and contract rules decide access.
 
-## 🚜 Transport Methods
+## Limits
 
-Unlike e-commerce couriers, agricultural produce moves differently:
+- Keep this on the local Hardhat chain; the contract has not had an independent security audit.
+- SQLite is a convenience cache. The contract determines money/status, and sync failures are reported separately from confirmed transactions. Amounts in the cache are display numbers; Solidity wei values are authoritative.
+- Restarting the API clears its sessions. Restarting/resetting Hardhat requires redeployment and a fresh demo database. Back up/rename backend/database.sqlite before starting a new local chain; old transport notes must not be reused for new trades.
+- IPFS references are entered manually. No Pinata upload credentials or verified oracle/delivery service are implemented. Price lookup uses CoinGecko and may be unavailable.
+- The 24-hour automatic proof timeout is a classroom rule, not an assurance of fair real-world delivery verification. The owner and arbitrator are trusted demo roles.
 
-| Method | Use Case |
-|--------|----------|
-| 🚜 Tractor + Trailer | Grains, sugarcane (5-50 km) |
-| 🚛 Hired Truck | Bulk transport (50-500+ km) |
-| 🚐 Tempo / Mini-Truck | Vegetables, fruits (10-100 km) |
-| 🛻 Pickup Van | Perishables (10-50 km) |
-| 🛺 Auto-Rickshaw | Small quantities (< 30 km) |
-| 🐂 Bullock Cart | Traditional, short distance |
-| 🏍️ Personal Vehicle | Very small quantities |
-| 🤝 Buyer Self-Pickup | Buyer comes to farm |
-
----
-
-## 🛠️ Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Smart Contract | Solidity 0.8.28, OpenZeppelin |
-| Blockchain | Hardhat (local), Ethers.js v6 |
-| Frontend | React 18, TailwindCSS, Framer Motion |
-| Backend | Express.js, Sequelize, SQLite |
-| Storage | IPFS (Pinata) for delivery proofs |
-| Currency | CoinGecko API (ETH ↔ INR) |
-
----
-
-## 📁 Key Files
-
-| File | Purpose |
-|------|---------|
-| `contracts/AgriEscrow.sol` | Smart contract (listings, offers, escrow, disputes) |
-| `scripts/deploy.js` | Deploy + auto-configure frontend & backend |
-| `frontend/src/constants/contract.js` | Contract address + ABI (auto-updated) |
-| `frontend/src/pages/History.js` | My Trades — full escrow lifecycle UI |
-| `frontend/src/pages/ListingsPage.js` | Marketplace — browse, bid, accept offers |
-| `frontend/src/context/WalletContext.js` | MetaMask connection + role management |
-
----
-
-## 👥 Team Development
-
-When a new team member clones this repo:
-
-1. Run `setup.bat` (or install manually)
-2. Start Hardhat node → Deploy contract (this auto-updates the contract address everywhere)
-3. Import Hardhat test accounts into their MetaMask
-4. Start backend + frontend
-5. Ready to develop! 🚀
-
-> The contract address is **auto-injected** by the deploy script — no manual config needed.
-
----
-
-## 📝 License
-
-MIT
+The existing team prototype and UI are retained. [Change notes](docs/CHANGES.md) explain the maintenance. Source files retain their own license headers; the original repository did not establish a consistent project-wide license, so no new license grant is invented here.

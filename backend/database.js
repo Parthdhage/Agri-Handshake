@@ -2,7 +2,7 @@ const { Sequelize } = require('sequelize');
 
 const sequelize = new Sequelize({
     dialect: 'sqlite',
-    storage: './database.sqlite', // File-based DB
+    storage: process.env.DATABASE_STORAGE || require('path').join(__dirname, 'database.sqlite'), // File-based DB
     logging: false
 });
 

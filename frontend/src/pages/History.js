@@ -1,3 +1,4 @@
+import { walletFetch } from '../api';
 import React, { useState, useEffect, useCallback } from "react";
 import { ethers } from "ethers";
 import { motion } from "framer-motion";
@@ -25,7 +26,7 @@ function History() {
   const [isArbitrator, setIsArbitrator] = useState(false);
   const [trackingInput, setTrackingInput] = useState({});
   const [trackingData, setTrackingData] = useState({});
-  const { account, signer, connectWallet } = useWallet();
+  const { account, signer } = useWallet();
   const [contract, setContract] = useState(null);
 
   useEffect(() => { if (signer) setContract(getContract(signer)); }, [signer]);
@@ -63,13 +64,13 @@ function History() {
 
   const loadTracking = useCallback(async (chainId) => {
     try {
-      const res = await fetch(`${API_BASE}/api/db/escrows/chain/${chainId}/tracking`);
+      const res = await walletFetch(signer, `${API_BASE}/api/db/escrows/chain/${chainId}/tracking`);
       if (res.ok) {
         const data = await res.json();
         setTrackingData(prev => ({ ...prev, [chainId]: data }));
       }
     } catch (e) { console.error("tracking fetch", e); }
-  }, []);
+  }, [signer]);
 
   const loadData = useCallback(async () => {
     if (!contract || !account) return;
@@ -82,7 +83,7 @@ function History() {
       const all = [];
       for (let i = 1; i <= count; i++) {
         try {
-          const e = await contract.getEscrow(i);
+          const [e, depositDeadline, cancelled] = await Promise.all([contract.getEscrow(i), contract.depositDeadline(i), contract.cancelled(i)]);
           const buyer = e.details.buyer, farmer = e.details.farmer;
           const isMine = buyer.toLowerCase() === account.toLowerCase() || farmer.toLowerCase() === account.toLowerCase();
           if (currentIsArb || isMine) {
@@ -91,6 +92,7 @@ function History() {
             ]);
             const qty = ethers.formatEther(offersRes[2][Number(e.details.offerId)]);
             all.push({
+              depositDeadline: Number(depositDeadline), cancelled,
               id: Number(e.details.id), listingId: Number(e.details.listingId),
               role: buyer.toLowerCase() === account.toLowerCase() ? "🛒 Buyer" : "🌾 Farmer",
               isBuyer: buyer.toLowerCase() === account.toLowerCase(),
@@ -121,10 +123,20 @@ function History() {
     return 0;
   };
 
+  const syncCache = async (url, options) => {
+    try { return await walletFetch(signer, url, options); }
+    catch (error) { toast.warning('Transaction confirmed, but local records could not refresh: ' + error.message); }
+  };
+  const handleCancel = async (id) => {
+    try { setLoading(true); await sendContractTx('cancelUnfundedEscrow', [id]);
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      toast.success('Unfunded trade cancelled; stock restored.'); loadData();
+    } catch (error) { handleTxError(error, 'Cancel'); } finally { setLoading(false); }
+  };
   const handleDeposit = async (id, amount) => {
     try { setLoading(true);
       await sendContractTx('depositFunds', [id], { value: ethers.parseEther(amount) });
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'DEPOSITED'}) });
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'DEPOSITED'}) });
       toast.success("✅ Deposited!"); loadData();
     } catch(e) { handleTxError(e, 'Deposit'); } finally { setLoading(false); }
   };
@@ -133,7 +145,7 @@ function History() {
     if (!proofInput) return toast.warning("Enter proof hash");
     try { setLoading(true);
       await sendContractTx('uploadDeliveryProof', [id, proofInput.trim()]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ipfsProof:proofInput, status:'PROOF_UPLOADED'}) });
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ipfsProof:proofInput, status:'PROOF_UPLOADED'}) });
       toast.success("✅ Proof uploaded! Buyer has 24hrs to confirm."); setProofId(null); setProofInput(""); loadData();
     } catch(e) { handleTxError(e, 'Upload proof'); } finally { setLoading(false); }
   };
@@ -142,7 +154,7 @@ function History() {
     const input = trackingInput[id];
     if (!input?.transportMethod) return toast.warning("Select a transport method");
     try {
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}/tracking`, { method:'PUT', headers:{'Content-Type':'application/json'},
+      await walletFetch(signer, `${API_BASE}/api/db/escrows/chain/${id}/tracking`, { method:'PUT', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
           transportMethod: input.transportMethod,
           vehicleNumber: input.vehicleNumber || '',
@@ -160,7 +172,7 @@ function History() {
   const handleConfirm = async (id) => {
     try { setLoading(true);
       await sendContractTx('confirmDelivery', [id]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'},
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({status:'CONFIRMED', autoReleaseTime: new Date(Date.now()+86400000)}) });
       toast.success("✅ Delivery confirmed!"); loadData();
     } catch(e) { handleTxError(e, 'Confirm delivery'); } finally { setLoading(false); }
@@ -171,7 +183,7 @@ function History() {
     const proof = prompt("IPFS hash for your proof (optional):") || "";
     try { setLoading(true);
       await sendContractTx('disputeDelivery', [id, reason, proof]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'},
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({status:'DISPUTED', disputeReason:reason, buyerDisputeProof:proof, disputed:true}) });
       toast.warning("⚠️ Dispute filed."); loadData();
     } catch(e) { handleTxError(e, 'Dispute'); } finally { setLoading(false); }
@@ -180,7 +192,7 @@ function History() {
   const handleForceRelease = async (id) => {
     try { setLoading(true);
       await sendContractTx('forceReleaseAfterTimeout', [id]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RELEASED'}) });
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RELEASED'}) });
       toast.success("⚡ Force released!"); loadData();
     } catch(e) { handleTxError(e, 'Force release'); } finally { setLoading(false); }
   };
@@ -188,7 +200,7 @@ function History() {
   const handleRelease = async (id) => {
     try { setLoading(true);
       await sendContractTx('releasePayment', [id]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RELEASED'}) });
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RELEASED'}) });
       toast.success("✅ Payment released!"); loadData();
     } catch(e) { handleTxError(e, 'Release payment'); } finally { setLoading(false); }
   };
@@ -196,7 +208,7 @@ function History() {
   const handleResolve = async (id, fAmt, bAmt) => {
     try { setLoading(true);
       await sendContractTx('resolveDispute', [id, ethers.parseEther(fAmt.toString()), ethers.parseEther(bAmt.toString())]);
-      await fetch(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RESOLVED'}) });
+      await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status:'RESOLVED'}) });
       toast.success("⚖️ Dispute resolved!"); loadData();
     } catch(e) { handleTxError(e, 'Resolve dispute'); } finally { setLoading(false); }
   };
@@ -255,6 +267,7 @@ function History() {
             return true;
           }).map((item) => {
             const statusIdx = getStatusIndex(item);
+            if (item.cancelled) return <div key={item.id} className="p-6 border rounded-xl"><h3>{item.crop}</h3><p>Unfunded trade cancelled. Reserved stock was restored to the listing.</p></div>;
             const tracking = trackingData[item.id];
             const tInput = trackingInput[item.id] || {};
 
@@ -317,8 +330,10 @@ function History() {
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* Left: Actions */}
                     <div className="lg:col-span-7 space-y-4">
+                      {!item.deposited && Date.now() >= item.depositDeadline * 1000 && (item.buyer.toLowerCase() === account.toLowerCase() || item.farmer.toLowerCase() === account.toLowerCase()) &&
+                        <button type="button" onClick={() => handleCancel(item.id)} disabled={loading} className="w-full p-3 border rounded-xl">Cancel expired unpaid trade and restore stock</button>}
                       {/* Deposit */}
-                      {item.isBuyer && !item.deposited && (
+                      {item.isBuyer && !item.deposited && Date.now() < item.depositDeadline * 1000 && (
                         <button onClick={() => handleDeposit(item.id, item.amount)} disabled={loading}
                           className="w-full py-3 bg-emerald-600 text-white rounded-xl font-bold shadow-lg hover:bg-emerald-700 text-lg">
                           💰 Deposit {item.amount} ETH

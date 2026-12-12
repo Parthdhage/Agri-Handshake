@@ -1,3 +1,4 @@
+import { walletFetch } from '../api';
 import React, { useState, useEffect } from "react";
 import { ethers } from "ethers";
 import { motion } from "framer-motion";
@@ -163,16 +164,19 @@ function ListingsPage() {
     if (!contract) return toast.error("Connect wallet");
     try {
       setLoading(true);
-      await sendContractTx('acceptOffer', [listingId, offerIndex]);
+      const receipt = await sendContractTx('acceptOffer', [listingId, offerIndex]);
 
       // Sync to DB
       try {
-        const escrowId = await contract.listingToEscrow(listingId);
+        const accepted = receipt.logs.map(log => {
+          try { return contract.interface.parseLog(log); } catch { return null; }
+        }).find(event => event?.name === 'OfferAccepted');
+        const escrowId = accepted.args.escrowId;
         if (Number(escrowId) > 0) {
           const e = await contract.getEscrow(escrowId);
           const offersRes = await contract.getOffers(listingId);
           const qty = ethers.formatEther(offersRes[2][Number(e.details.offerId)]);
-          await fetch(`${API_BASE}/api/db/escrows`, {
+          await walletFetch(signer, `${API_BASE}/api/db/escrows`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -183,7 +187,7 @@ function ListingsPage() {
             })
           });
         }
-      } catch (err) { console.error("DB Sync:", err); }
+      } catch (err) { toast.warning("Offer accepted on-chain, but the local cache could not sync: " + err.message); }
 
       await loadListings();
       toast.success("✅ Offer accepted! Escrow created.");

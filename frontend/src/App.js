@@ -29,7 +29,7 @@ function App() {
         <Route path="/create" element={<ProtectedRoute allowedRoles={['farmer']}><CreateListing /></ProtectedRoute>} />
         <Route path="/listings" element={<ProtectedRoute><ListingsPage /></ProtectedRoute>} />
         <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
-        <Route path="/database" element={<DatabaseView />} />
+        <Route path="/database" element={<ProtectedRoute><DatabaseView /></ProtectedRoute>} />
         <Route path="/about" element={<About />} />
       </Routes>
 

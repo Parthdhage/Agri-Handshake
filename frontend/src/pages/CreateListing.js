@@ -1,3 +1,4 @@
+import { walletFetch } from '../api';
 import React, { useState, useEffect, useRef } from "react";
 import { ethers } from "ethers";
 import { motion } from "framer-motion";
@@ -174,17 +175,13 @@ function CreateListing() {
 
       // DB sync
       try {
-        await fetch(`${API_BASE}/api/db/listings`, {
+        await walletFetch(signer, `${API_BASE}/api/db/listings`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            farmer: account, crop, category,
-            quantity: Number(quantity), price: Number(priceETH),
-            location, description, imageHash,
-            harvestDate: harvestDate || null, minOrderQty: Number(minOrderQty) || 0,
-            active: true
-          })
+          body: JSON.stringify({ chainListingId: Number(receipt.logs.map(log => {
+            try { return contract.interface.parseLog(log); } catch { return null; }
+          }).find(event => event?.name === 'ListingCreated').args.id) })
         });
-      } catch (err) { console.error("DB Sync failed", err); }
+      } catch (err) { toast.warning("Listing is on-chain, but the local cache could not sync: " + err.message); }
 
       toast.success("✅ Listing published!");
       setTimeout(() => navigate('/listings'), 1500);
