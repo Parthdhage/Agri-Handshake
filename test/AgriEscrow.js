@@ -102,4 +102,20 @@ describe('AgriEscrow local prototype', function () {
     const setup = await loadFixture(fundedFixture);
     await expect(setup.contract.connect(setup.farmer).cancelUnfundedEscrow(1)).to.be.revertedWith('Already deposited');
   });
+  it('refunds the buyer and restores stock if proof is never uploaded', async function () {
+    const { contract, buyer, farmer, outsider } = await loadFixture(fundedFixture);
+    await expect(contract.connect(buyer).refundUnfulfilledEscrow(1)).to.be.revertedWith('Proof window open');
+    await expect(contract.connect(outsider).refundUnfulfilledEscrow(1)).to.be.revertedWith('Only buyer');
+    await time.increaseTo(await contract.proofDeadline(1));
+    await expect(contract.connect(farmer).uploadDeliveryProof(1, 'late')).to.be.revertedWith('Proof deadline passed');
+    await expect(contract.connect(buyer).refundUnfulfilledEscrow(1)).to.changeEtherBalance(buyer, unit('2'));
+    expect(await contract.cancelled(1)).to.equal(true);
+    expect((await contract.getListing(1)).quantity).to.equal(unit('10'));
+    await expect(contract.connect(buyer).refundUnfulfilledEscrow(1)).to.be.revertedWith('Trade not refundable');
+  });
+  it('does not refund a trade with timely proof', async function () {
+    const { contract, buyer } = await loadFixture(proofFixture);
+    await time.increaseTo(await contract.proofDeadline(1));
+    await expect(contract.connect(buyer).refundUnfulfilledEscrow(1)).to.be.revertedWith('Proof already uploaded');
+  });
 });
