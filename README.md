@@ -54,3 +54,7 @@ The database viewer shows the connected wallet's cached records; the on-chain ar
 - The 24-hour automatic proof timeout is a classroom rule, not an assurance of fair real-world delivery verification. The owner and arbitrator are trusted demo roles.
 
 The existing team prototype and UI are retained. [Change notes](docs/CHANGES.md) explain the maintenance. Source files retain their own license headers; the original repository did not establish a consistent project-wide license, so no new license grant is invented here.
+
+## Funded trade without delivery proof
+
+The local contract now gives the farmer seven days from deposit to submit proof. If no proof is submitted by the deadline, the buyer can call `refundUnfulfilledEscrow(id)` using the contract directly. The refund restores reserved inventory and cannot be repeated. This changes contract behavior and requires redeployment; the current browser UI does not include a refund button. A production payment system still needs independent review, explicit commercial terms and a tested withdrawal mechanism for smart-contract recipients.

@@ -9,6 +9,7 @@ contract AgriEscrow is ReentrancyGuard, Ownable {
     uint256 public listingCount;
     uint256 public escrowCount;
     uint256 public constant PROOF_TIMEOUT_HOURS = 24;
+    uint256 public constant DELIVERY_PROOF_WINDOW = 7 days;
 
     modifier onlyArbitrator() {
         require(msg.sender == arbitrator, "Only arbitrator");
@@ -87,6 +88,7 @@ contract AgriEscrow is ReentrancyGuard, Ownable {
     mapping(uint256 => Escrow) public escrows;
     mapping(uint256 => uint256) public listingToEscrow;
     mapping(uint256 => uint256) public depositDeadline;
+    mapping(uint256 => uint256) public proofDeadline;
     mapping(uint256 => bool) public cancelled;
 
     // ============================================
@@ -95,6 +97,7 @@ contract AgriEscrow is ReentrancyGuard, Ownable {
 
     event ArbitratorChanged(address indexed previous, address indexed current);
     event EscrowCancelled(uint256 indexed escrowId);
+    event UnfulfilledEscrowRefunded(uint256 indexed escrowId, address indexed buyer, uint256 amount);
     event ListingCreated(uint256 indexed id, address indexed farmer, string crop);
     event OfferMade(uint256 indexed listingId, address indexed buyer, uint256 quantity, uint256 price);
     event OfferAccepted(uint256 indexed listingId, uint256 indexed offerId, uint256 escrowId);
@@ -219,6 +222,7 @@ contract AgriEscrow is ReentrancyGuard, Ownable {
         require(msg.value == e.details.amount, "Incorrect ETH amount");
 
         e.details.deposited = true;
+        proofDeadline[_escrowId] = block.timestamp + DELIVERY_PROOF_WINDOW;
         emit FundsDeposited(_escrowId, msg.sender, msg.value);
     }
 
@@ -236,12 +240,31 @@ contract AgriEscrow is ReentrancyGuard, Ownable {
         emit EscrowCancelled(_escrowId);
     }
 
+    // A funded trade cannot remain locked forever when the farmer never submits proof.
+    function refundUnfulfilledEscrow(uint256 _escrowId) external nonReentrant {
+        Escrow storage e = escrows[_escrowId];
+        require(msg.sender == e.details.buyer, "Only buyer");
+        require(e.details.deposited && !cancelled[_escrowId] && !e.state.released, "Trade not refundable");
+        require(e.state.proofUploadedAt == 0, "Proof already uploaded");
+        require(block.timestamp >= proofDeadline[_escrowId], "Proof window open");
+        cancelled[_escrowId] = true;
+        e.state.released = true;
+        Listing storage listing = listings[e.details.listingId];
+        listing.quantity += offers[e.details.listingId][e.details.offerId].quantity;
+        listing.active = true;
+        (bool sent, ) = payable(e.details.buyer).call{value: e.details.amount}("");
+        require(sent, "Refund failed");
+        emit EscrowCancelled(_escrowId);
+        emit UnfulfilledEscrowRefunded(_escrowId, e.details.buyer, e.details.amount);
+    }
+
     function uploadDeliveryProof(uint256 _escrowId, string memory _ipfsHash) external {
         Escrow storage e = escrows[_escrowId];
         require(msg.sender == e.details.farmer, "Only farmer");
         require(e.details.deposited, "Funds not deposited");
         require(e.state.proofUploadedAt == 0, "Proof already uploaded");
-        require(!e.state.released, "Already released");
+        require(!e.state.released && !cancelled[_escrowId], "Already released");
+        require(block.timestamp < proofDeadline[_escrowId], "Proof deadline passed");
 
         require(bytes(_ipfsHash).length > 0, "Proof required");
         e.details.ipfsProof = _ipfsHash;
