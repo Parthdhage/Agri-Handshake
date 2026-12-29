@@ -83,7 +83,7 @@ function History() {
       const all = [];
       for (let i = 1; i <= count; i++) {
         try {
-          const [e, depositDeadline, cancelled] = await Promise.all([contract.getEscrow(i), contract.depositDeadline(i), contract.cancelled(i)]);
+          const [e, depositDeadline, cancelled, proofDeadline] = await Promise.all([contract.getEscrow(i), contract.depositDeadline(i), contract.cancelled(i), contract.proofDeadline(i)]);
           const buyer = e.details.buyer, farmer = e.details.farmer;
           const isMine = buyer.toLowerCase() === account.toLowerCase() || farmer.toLowerCase() === account.toLowerCase();
           if (currentIsArb || isMine) {
@@ -92,7 +92,7 @@ function History() {
             ]);
             const qty = ethers.formatEther(offersRes[2][Number(e.details.offerId)]);
             all.push({
-              depositDeadline: Number(depositDeadline), cancelled,
+              depositDeadline: Number(depositDeadline), proofDeadline: Number(proofDeadline), cancelled,
               id: Number(e.details.id), listingId: Number(e.details.listingId),
               role: buyer.toLowerCase() === account.toLowerCase() ? "🛒 Buyer" : "🌾 Farmer",
               isBuyer: buyer.toLowerCase() === account.toLowerCase(),
@@ -132,6 +132,12 @@ function History() {
       await syncCache(`${API_BASE}/api/db/escrows/chain/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       toast.success('Unfunded trade cancelled; stock restored.'); loadData();
     } catch (error) { handleTxError(error, 'Cancel'); } finally { setLoading(false); }
+  };
+  const handleRefund = async (id) => {
+    try { setLoading(true); await sendContractTx('refundUnfulfilledEscrow', [id]);
+      await syncCache(API_BASE + '/api/db/escrows/chain/' + id, {method:'PUT', headers:{'Content-Type':'application/json'}, body:'{}'});
+      toast.success('Refund confirmed; reserved stock restored.'); loadData();
+    } catch (error) { handleTxError(error, 'Refund'); } finally { setLoading(false); }
   };
   const handleDeposit = async (id, amount) => {
     try { setLoading(true);
@@ -267,7 +273,7 @@ function History() {
             return true;
           }).map((item) => {
             const statusIdx = getStatusIndex(item);
-            if (item.cancelled) return <div key={item.id} className="p-6 border rounded-xl"><h3>{item.crop}</h3><p>Unfunded trade cancelled. Reserved stock was restored to the listing.</p></div>;
+            if (item.cancelled) return <div key={item.id} className="p-6 border rounded-xl"><h3>{item.crop}</h3><p>{item.deposited ? 'Unfulfilled trade refunded to the buyer.' : 'Unfunded trade cancelled.'} Reserved stock was restored to the listing.</p></div>;
             const tracking = trackingData[item.id];
             const tInput = trackingInput[item.id] || {};
 
@@ -340,8 +346,14 @@ function History() {
                         </button>
                       )}
 
+                      {item.deposited && !item.proofUploadedAt && !item.released && item.proofDeadline > 0 && (
+                        <div className="p-3 border rounded-xl">
+                          <p>Delivery proof deadline: {new Date(item.proofDeadline * 1000).toLocaleString()}</p>
+                          {item.isBuyer && Date.now() >= item.proofDeadline * 1000 && <button type="button" disabled={loading} onClick={() => handleRefund(item.id)} className="mt-2 w-full p-3 bg-emerald-600 text-white rounded-xl font-bold">Refund unfulfilled trade</button>}
+                        </div>
+                      )}
                       {/* Upload Proof (Farmer) */}
-                      {!item.ipfsProof && !item.isBuyer && item.deposited && (
+                      {!item.ipfsProof && !item.isBuyer && item.deposited && !item.released && Date.now() < item.proofDeadline * 1000 && (
                         <div className="bg-blue-50 p-4 rounded-2xl border border-blue-200 space-y-3">
                           <h5 className="font-bold text-blue-800">📸 Upload Delivery Proof</h5>
                           <input type="text" placeholder="IPFS CID (e.g. QmXyz...)"
